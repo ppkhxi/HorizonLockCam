@@ -1,0 +1,55 @@
+name: Publish Update APK
+
+on:
+  push:
+    paths:
+      - 'release/update.properties'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read release info
+        id: info
+        run: |
+          set -e
+          VERSION=$(grep -E '^version=' release/update.properties | head -n 1 | cut -d= -f2-)
+          TAG=$(grep -E '^tag=' release/update.properties | head -n 1 | cut -d= -f2-)
+          APK_NAME=$(grep -E '^apk_name=' release/update.properties | head -n 1 | cut -d= -f2-)
+          APK_URL=$(grep -E '^apk_url=' release/update.properties | head -n 1 | cut -d= -f2-)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_url=$APK_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Download APK
+        env:
+          APK_URL: ${{ steps.info.outputs.apk_url }}
+          APK_NAME: ${{ steps.info.outputs.apk_name }}
+        run: |
+          set -e
+          curl -fsSL --retry 3 --retry-delay 5 -A "Mozilla/5.0" -o "$APK_NAME" "$APK_URL"
+          unzip -tq "$APK_NAME"
+          SIZE=$(stat -c%s "$APK_NAME")
+          echo "Downloaded $APK_NAME ($SIZE bytes)"
+          test "$SIZE" -gt 1000000
+
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.info.outputs.version }}
+          TAG: ${{ steps.info.outputs.tag }}
+          APK_NAME: ${{ steps.info.outputs.apk_name }}
+        run: |
+          set -e
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target main --title "Horizon Lock Cam v$VERSION" --notes "Update v$VERSION"
+          fi
+          gh release upload "$TAG" "$APK_NAME" --repo "$GITHUB_REPOSITORY" --clobber
