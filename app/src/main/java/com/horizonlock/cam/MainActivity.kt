@@ -2,17 +2,20 @@ package com.horizonlock.cam
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.hardware.SensorManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -24,11 +27,14 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.horizonlock.cam.camera.CameraController
 import com.horizonlock.cam.databinding.ActivityMainBinding
 import com.horizonlock.cam.gl.HorizonGlRenderer
 import com.horizonlock.cam.sensor.HorizonSensor
+import com.horizonlock.cam.update.AppUpdater
 import com.horizonlock.cam.video.VideoRecorder
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -50,6 +56,8 @@ class MainActivity : AppCompatActivity() {
     private var ultraWide = false
     private var useFront = false
     private var manualRotationDeg = 0
+    private var updateBusy = false
+    private var pendingInstallFile: File? = null
 
     private val hudRunnable = object : Runnable {
         override fun run() {
@@ -92,6 +100,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val waitingInstall = pendingInstallFile
+        if (waitingInstall != null && canInstallPackages()) {
+            pendingInstallFile = null
+            installApk(waitingInstall)
+        }
         if (::horizonSensor.isInitialized) {
             horizonSensor.start()
             uiHandler.post(hudRunnable)
@@ -223,6 +236,10 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnRecord.setOnClickListener {
             if (recording) stopRecording() else startRecording()
+        }
+
+        binding.btnUpdate.setOnClickListener {
+            checkForUpdate()
         }
 
         binding.btnCalib.setOnClickListener {
@@ -358,6 +375,76 @@ class MainActivity : AppCompatActivity() {
             val min = (elapsed / 60000).toInt()
             val sec = ((elapsed / 1000) % 60).toInt()
             binding.tvTimer.text = String.format(Locale.US, "REC %02d:%02d", min, sec)
+        }
+    }
+
+    // ---------------------------------------------------------------- update
+
+    private fun checkForUpdate() {
+        if (updateBusy) return
+        updateBusy = true
+        binding.btnUpdate.isEnabled = false
+        binding.btnUpdate.text = "CEK..."
+        val currentVersion = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
+        }.getOrDefault("1.0")
+        AppUpdater.checkAndDownload(
+            context = this,
+            currentVersion = currentVersion,
+            onProgress = { label ->
+                binding.btnUpdate.text = label
+            },
+            onNoUpdate = { message ->
+                finishUpdateCheck()
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            },
+            onReady = { file ->
+                finishUpdateCheck()
+                pendingInstallFile = file
+                if (!canInstallPackages()) {
+                    Toast.makeText(
+                        this,
+                        "Izinkan pemasangan aplikasi dari HorizonLock Cam, lalu kembali ke aplikasi",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                } else {
+                    pendingInstallFile = null
+                    installApk(file)
+                }
+            },
+            onError = { message ->
+                finishUpdateCheck()
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        )
+    }
+
+    private fun finishUpdateCheck() {
+        updateBusy = false
+        binding.btnUpdate.isEnabled = true
+        binding.btnUpdate.text = "UPDATE"
+    }
+
+    private fun canInstallPackages(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+    }
+
+    private fun installApk(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (t: Throwable) {
+            Toast.makeText(this, "Gagal membuka pemasang: ${t.message}", Toast.LENGTH_LONG).show()
         }
     }
 
