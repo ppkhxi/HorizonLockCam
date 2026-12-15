@@ -85,7 +85,6 @@ class HorizonSensor(private val sensorManager: SensorManager) : SensorEventListe
             reinitRoll = true
             lastGyroTimeNs = 0L
             rollRawRad = 0f
-            zeroOffsetRad = 0f
             for (i in 0 until bufferSize) {
                 bufTimeNs[i] = 0L
                 bufRollRad[i] = 0f
@@ -150,6 +149,15 @@ class HorizonSensor(private val sensorManager: SensorManager) : SensorEventListe
     fun calibrateZero() {
         synchronized(lock) {
             zeroOffsetRad = rollRawRad
+        }
+    }
+
+    fun getZeroOffsetRad(): Float = synchronized(lock) { zeroOffsetRad }
+
+    fun setZeroOffsetRad(rad: Float) {
+        synchronized(lock) {
+            zeroOffsetRad = rad
+            updateLatestLocked()
         }
     }
 

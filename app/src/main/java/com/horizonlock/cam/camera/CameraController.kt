@@ -40,6 +40,7 @@ class CameraController(
     private var camera: Camera? = null
     private var widestCameraId: String? = null
     private var zoomRatio = 1f
+    private var pendingZoom = 1f
 
     var hasUltrawide: Boolean = false
         private set
@@ -75,7 +76,7 @@ class CameraController(
         onResolution: (Int, Int) -> Unit
     ) {
         provider.unbindAll()
-        zoomRatio = 1f
+        zoomRatio = pendingZoom.coerceAtLeast(1f)
 
         var selector: CameraSelector = if (useFront) {
             CameraSelector.DEFAULT_FRONT_CAMERA
@@ -129,6 +130,7 @@ class CameraController(
 
         camera = provider.bindToLifecycle(lifecycleOwner, selector, newPreview)
         preview = newPreview
+        applyZoom(camera)
     }
 
     /** Digital zoom through CameraX. [scaleFactor] > 1 zooms in, < 1 zooms out. */
@@ -136,7 +138,29 @@ class CameraController(
         val cam = camera ?: return
         val maxRatio = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 1f
         zoomRatio = (zoomRatio * scaleFactor).coerceIn(1f, maxRatio.coerceAtLeast(1f))
+        pendingZoom = zoomRatio
         cam.cameraControl.setZoomRatio(zoomRatio)
+    }
+
+    fun currentZoom(): Float = zoomRatio
+
+    /** Restore a saved zoom ratio. It is applied now, or when the camera is next bound. */
+    fun setZoom(ratio: Float) {
+        pendingZoom = ratio.coerceAtLeast(1f)
+        val cam = camera ?: return
+        zoomRatio = pendingZoom
+        applyZoom(cam)
+    }
+
+    private fun applyZoom(cam: Camera?) {
+        val target = cam ?: return
+        val state = target.cameraInfo.zoomState.value
+        zoomRatio = if (state != null) {
+            pendingZoom.coerceIn(1f, state.maxZoomRatio.coerceAtLeast(1f))
+        } else {
+            pendingZoom.coerceAtLeast(1f)
+        }
+        runCatching { target.cameraControl.setZoomRatio(zoomRatio) }
     }
 
     /** Tap-to-focus at view coordinates (pixels inside the preview view). */

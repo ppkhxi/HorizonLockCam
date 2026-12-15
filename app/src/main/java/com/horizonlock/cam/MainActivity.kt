@@ -2,6 +2,7 @@ package com.horizonlock.cam
 
 import android.Manifest
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -29,6 +30,7 @@ import com.horizonlock.cam.gl.HorizonGlRenderer
 import com.horizonlock.cam.sensor.HorizonSensor
 import com.horizonlock.cam.video.VideoRecorder
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
@@ -40,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private var glRenderer: HorizonGlRenderer? = null
     private var cameraTexture: SurfaceTexture? = null
 
+    private lateinit var prefs: SharedPreferences
     private val uiHandler = Handler(Looper.getMainLooper())
     private var recording = false
     private var recordStartMs = 0L
@@ -75,6 +78,8 @@ class MainActivity : AppCompatActivity() {
         horizonSensor = HorizonSensor(sensorManager)
         cameraController = CameraController(this, this)
         videoRecorder = VideoRecorder(this)
+        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        loadSettings()
 
         setupUiControls()
 
@@ -95,6 +100,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         if (recording) stopRecording()
+        saveSettings()
         uiHandler.removeCallbacks(hudRunnable)
         if (::horizonSensor.isInitialized) horizonSensor.stop()
         super.onPause()
@@ -155,6 +161,7 @@ class MainActivity : AppCompatActivity() {
         )
         glRenderer = renderer
         renderer.manualRotationDeg = manualRotationDeg
+        applyModeState(renderer)
         val holder = binding.surfacePreview.holder
         if (holder.surface.isValid && binding.surfacePreview.width > 0) {
             renderer.setPreviewSurface(holder.surface, binding.surfacePreview.width, binding.surfacePreview.height)
@@ -175,6 +182,7 @@ class MainActivity : AppCompatActivity() {
             if (!ok) {
                 Toast.makeText(this, "Gagal membuka kamera", Toast.LENGTH_LONG).show()
             }
+            if (!cameraController.hasUltrawide) ultraWide = false
             binding.btnLens.isEnabled = !useFront && cameraController.hasUltrawide && !recording
             binding.btnLens.text = when {
                 useFront -> "-"
@@ -188,25 +196,18 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- UI
 
     private fun setupUiControls() {
+        binding.btnRot.text = "OUT $manualRotationDeg°"
+        binding.btnSwitch.text = if (useFront) "BELAKANG" else "DEPAN"
+        binding.btnLens.text = when {
+            useFront -> "-"
+            ultraWide -> "0.6x"
+            else -> "1.0x"
+        }
+        applyModeState(glRenderer)
+
         binding.btnMode.setOnClickListener {
-            val renderer = glRenderer ?: return@setOnClickListener
             modeState = (modeState + 1) % 3
-            when (modeState) {
-                0 -> {
-                    renderer.lockEnabled = true
-                    horizonSensor.full360Lock = true
-                    binding.btnMode.text = "LOCK: 360°"
-                }
-                1 -> {
-                    renderer.lockEnabled = true
-                    horizonSensor.full360Lock = false
-                    binding.btnMode.text = "LEVEL: ±45°"
-                }
-                else -> {
-                    renderer.lockEnabled = false
-                    binding.btnMode.text = "LOCK: OFF"
-                }
-            }
+            applyModeState(glRenderer)
         }
 
         binding.btnLens.setOnClickListener {
@@ -277,8 +278,9 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
+        val latencyMs = (horizonSensor.latencyOffsetNs / 1_000_000L).toInt().coerceIn(0, 80)
         binding.seekLatency.max = 80
-        binding.seekLatency.progress = 35
+        binding.seekLatency.progress = latencyMs
         binding.seekLatency.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 horizonSensor.latencyOffsetNs = progress * 1_000_000L
@@ -288,10 +290,11 @@ class MainActivity : AppCompatActivity() {
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         })
-        binding.tvLatencyLabel.text = "Latency Offset: 35 ms"
+        binding.tvLatencyLabel.text = "Latency Offset: $latencyMs ms"
 
+        val initialResp = (horizonSensor.alpha * 100f).roundToInt().coerceIn(5, 100)
         binding.seekResp.max = 95
-        binding.seekResp.progress = 20
+        binding.seekResp.progress = initialResp - 5
         binding.seekResp.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 val responsiveness = progress + 5 // 5% .. 100%
@@ -302,7 +305,43 @@ class MainActivity : AppCompatActivity() {
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         })
-        binding.tvRespLabel.text = "Responsiveness: 25%"
+        binding.tvRespLabel.text = "Responsiveness: $initialResp%"
+    }
+
+    private fun applyModeState(renderer: HorizonGlRenderer?) {
+        horizonSensor.full360Lock = modeState == 0
+        renderer?.lockEnabled = modeState != 2
+        binding.btnMode.text = when (modeState) {
+            0 -> "LOCK: 360°"
+            1 -> "LEVEL: ±45°"
+            else -> "LOCK: OFF"
+        }
+    }
+
+    private fun loadSettings() {
+        useFront = prefs.getBoolean(KEY_USE_FRONT, false)
+        ultraWide = prefs.getBoolean(KEY_ULTRA_WIDE, false)
+        val rotation = prefs.getInt(KEY_ROTATION, 0)
+        manualRotationDeg = ((((rotation % 360) + 360) % 360) / 90) * 90
+        modeState = prefs.getInt(KEY_MODE, 0).coerceIn(0, 2)
+        horizonSensor.alpha = prefs.getInt(KEY_RESP, 25).coerceIn(5, 100) / 100f
+        horizonSensor.latencyOffsetNs = prefs.getInt(KEY_LATENCY, 35).coerceIn(0, 80) * 1_000_000L
+        horizonSensor.setZeroOffsetRad(prefs.getFloat(KEY_ZERO, 0f))
+        cameraController.setZoom(prefs.getFloat(KEY_ZOOM, 1f).coerceAtLeast(1f))
+    }
+
+    private fun saveSettings() {
+        if (!::prefs.isInitialized || !::horizonSensor.isInitialized || !::cameraController.isInitialized) return
+        prefs.edit()
+            .putBoolean(KEY_USE_FRONT, useFront)
+            .putBoolean(KEY_ULTRA_WIDE, ultraWide)
+            .putFloat(KEY_ZOOM, cameraController.currentZoom())
+            .putInt(KEY_ROTATION, manualRotationDeg)
+            .putInt(KEY_MODE, modeState)
+            .putFloat(KEY_ZERO, horizonSensor.getZeroOffsetRad())
+            .putInt(KEY_LATENCY, (horizonSensor.latencyOffsetNs / 1_000_000L).toInt())
+            .putInt(KEY_RESP, Math.round(horizonSensor.alpha * 100f).coerceIn(5, 100))
+            .apply()
     }
 
     private fun updateHud() {
@@ -369,5 +408,14 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val REC_WIDTH = 1080
         private const val REC_HEIGHT = 1920
+        private const val PREFS_NAME = "horizon_settings"
+        private const val KEY_USE_FRONT = "use_front"
+        private const val KEY_ULTRA_WIDE = "ultra_wide"
+        private const val KEY_ZOOM = "zoom"
+        private const val KEY_ROTATION = "rotation_deg"
+        private const val KEY_MODE = "mode_state"
+        private const val KEY_ZERO = "zero_offset_rad"
+        private const val KEY_LATENCY = "latency_ms"
+        private const val KEY_RESP = "responsiveness"
     }
 }
