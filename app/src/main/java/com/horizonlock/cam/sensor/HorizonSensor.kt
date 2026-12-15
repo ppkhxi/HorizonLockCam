@@ -197,17 +197,18 @@ class HorizonSensor(private val sensorManager: SensorManager) : SensorEventListe
     private fun handleRotationVector(event: SensorEvent) {
         if (event.values.size < 3) return
         SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-        // World up in device coordinates = third row of the rotation matrix.
-        val wx = rotationMatrix[2]
-        val wy = rotationMatrix[5]
+        // World up in device coordinates = third row of the rotation matrix
+        // (the matrix maps device -> world, so world up is R^T * (0, 0, 1)).
+        val wx = rotationMatrix[6]
+        val wy = rotationMatrix[7]
         val wz = rotationMatrix[8]
         handleUpVector(wx, wy, wz, event.timestamp)
     }
 
     private fun handleGravity(event: SensorEvent) {
         if (event.values.size < 3) return
-        // Gravity sensor points down, so world up is the negated vector.
-        handleUpVector(-event.values[0], -event.values[1], -event.values[2], event.timestamp)
+        // Gravity sensor points up (same sign as the accelerometer at rest).
+        handleUpVector(event.values[0], event.values[1], event.values[2], event.timestamp)
     }
 
     private fun handleUpVector(wx: Float, wy: Float, wz: Float, timestampNs: Long) {
