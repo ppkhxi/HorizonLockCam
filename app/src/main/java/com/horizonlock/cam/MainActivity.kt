@@ -12,6 +12,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
@@ -42,6 +45,8 @@ class MainActivity : AppCompatActivity() {
     private var recordStartMs = 0L
     private var modeState = 0 // 0 = LOCK 360, 1 = LEVEL 45, 2 = OFF
     private var ultraWide = false
+    private var useFront = false
+    private var manualRotationDeg = 0
 
     private val hudRunnable = object : Runnable {
         override fun run() {
@@ -149,6 +154,7 @@ class MainActivity : AppCompatActivity() {
             }
         )
         glRenderer = renderer
+        renderer.manualRotationDeg = manualRotationDeg
         val holder = binding.surfacePreview.holder
         if (holder.surface.isValid && binding.surfacePreview.width > 0) {
             renderer.setPreviewSurface(holder.surface, binding.surfacePreview.width, binding.surfacePreview.height)
@@ -157,9 +163,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindCamera() {
         val st = cameraTexture ?: return
+        horizonSensor.setFrontCamera(useFront)
         cameraController.bind(
             st,
             ultraWide,
+            useFront,
             onResolution = { w, h ->
                 glRenderer?.cameraAspect = minOf(w, h).toFloat() / maxOf(w, h).toFloat()
             }
@@ -167,8 +175,13 @@ class MainActivity : AppCompatActivity() {
             if (!ok) {
                 Toast.makeText(this, "Gagal membuka kamera", Toast.LENGTH_LONG).show()
             }
-            binding.btnLens.isEnabled = cameraController.hasUltrawide && !recording
-            binding.btnLens.text = if (ultraWide) "0.6x" else "1.0x"
+            binding.btnLens.isEnabled = !useFront && cameraController.hasUltrawide && !recording
+            binding.btnLens.text = when {
+                useFront -> "-"
+                ultraWide -> "0.6x"
+                else -> "1.0x"
+            }
+            binding.btnSwitch.text = if (useFront) "BELAKANG" else "DEPAN"
         }
     }
 
@@ -214,6 +227,54 @@ class MainActivity : AppCompatActivity() {
         binding.btnCalib.setOnClickListener {
             binding.panelCalib.visibility =
                 if (binding.panelCalib.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+
+        binding.btnZero.setOnClickListener {
+            horizonSensor.calibrateZero()
+            Toast.makeText(this, "Horizon dinolkan", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnSwitch.setOnClickListener {
+            if (recording) return@setOnClickListener
+            useFront = !useFront
+            binding.btnSwitch.text = if (useFront) "BELAKANG" else "DEPAN"
+            horizonSensor.setFrontCamera(useFront)
+            bindCamera()
+        }
+
+        binding.btnRot.setOnClickListener {
+            if (recording) return@setOnClickListener
+            manualRotationDeg = (manualRotationDeg + 90) % 360
+            glRenderer?.manualRotationDeg = manualRotationDeg
+            binding.btnRot.text = "OUT $manualRotationDeg°"
+        }
+
+        val scaleDetector = ScaleGestureDetector(
+            this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    cameraController.zoomBy(detector.scaleFactor)
+                    return true
+                }
+            }
+        )
+        val tapDetector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean = true
+
+                override fun onSingleTapUp(e: MotionEvent): Boolean {
+                    val view = binding.surfacePreview
+                    cameraController.focusAt(e.x, e.y, view.width, view.height)
+                    return true
+                }
+            }
+        )
+        binding.surfacePreview.setOnTouchListener { view, event ->
+            scaleDetector.onTouchEvent(event)
+            tapDetector.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
+            true
         }
 
         binding.seekLatency.max = 80
@@ -267,8 +328,11 @@ class MainActivity : AppCompatActivity() {
         val renderer = glRenderer ?: return
         if (recording) return
         try {
-            val surface = videoRecorder.prepare(REC_WIDTH, REC_HEIGHT)
-            renderer.setRecordingSurface(surface, REC_WIDTH, REC_HEIGHT)
+            val landscape = manualRotationDeg == 90 || manualRotationDeg == 270
+            val outWidth = if (landscape) REC_HEIGHT else REC_WIDTH
+            val outHeight = if (landscape) REC_WIDTH else REC_HEIGHT
+            val surface = videoRecorder.prepare(outWidth, outHeight)
+            renderer.setRecordingSurface(surface, outWidth, outHeight)
             videoRecorder.start()
             recording = true
             recordStartMs = SystemClock.elapsedRealtime()
@@ -277,6 +341,8 @@ class MainActivity : AppCompatActivity() {
             binding.tvTimer.visibility = View.VISIBLE
             binding.tvTimer.text = "REC 00:00"
             binding.btnLens.isEnabled = false
+            binding.btnSwitch.isEnabled = false
+            binding.btnRot.isEnabled = false
         } catch (t: Throwable) {
             recording = false
             glRenderer?.setRecordingSurface(null, 0, 0)
@@ -293,7 +359,9 @@ class MainActivity : AppCompatActivity() {
         binding.btnRecord.text = "REC"
         binding.btnRecord.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#D32F2F"))
         binding.tvTimer.visibility = View.GONE
-        binding.btnLens.isEnabled = cameraController.hasUltrawide
+        binding.btnLens.isEnabled = !useFront && cameraController.hasUltrawide
+        binding.btnSwitch.isEnabled = true
+        binding.btnRot.isEnabled = true
         val message = if (saved != null) "Video tersimpan: $saved" else "Rekaman terlalu singkat"
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }

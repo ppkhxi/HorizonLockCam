@@ -1,29 +1,35 @@
 package com.horizonlock.cam.camera
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.os.Build
 import android.util.Size
+import android.view.Display
 import android.view.Surface
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.DisplayOrientedMeteringPointFactory
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import java.util.concurrent.TimeUnit
 import kotlin.math.atan2
-import kotlin.math.hypot
 
 /**
  * CameraX + Camera2Interop: turns off built-in EIS/OIS so it does not fight the
- * gyro rotation, feeds a SurfaceTexture owned by the GL renderer, and can switch
- * between the main wide camera (1.0x) and the ultrawide camera (0.6x).
+ * gyro rotation, feeds a SurfaceTexture owned by the GL renderer, can switch
+ * between the main wide lens (1.0x), the ultrawide lens (0.6x) and the front
+ * camera, and handles pinch zoom and tap-to-focus.
  */
 class CameraController(
     private val context: Context,
@@ -33,6 +39,7 @@ class CameraController(
     private var preview: Preview? = null
     private var camera: Camera? = null
     private var widestCameraId: String? = null
+    private var zoomRatio = 1f
 
     var hasUltrawide: Boolean = false
         private set
@@ -41,6 +48,7 @@ class CameraController(
     fun bind(
         surfaceTexture: SurfaceTexture,
         useUltrawide: Boolean,
+        useFront: Boolean = false,
         onResolution: (Int, Int) -> Unit = { _, _ -> },
         onDone: (Boolean) -> Unit
     ) {
@@ -50,7 +58,7 @@ class CameraController(
                 val provider = future.get()
                 cameraProvider = provider
                 discoverBackCameras(provider)
-                bindInternal(provider, surfaceTexture, useUltrawide, onResolution)
+                bindInternal(provider, surfaceTexture, useUltrawide, useFront, onResolution)
                 onDone(true)
             } catch (t: Throwable) {
                 onDone(false)
@@ -63,13 +71,19 @@ class CameraController(
         provider: ProcessCameraProvider,
         surfaceTexture: SurfaceTexture,
         useUltrawide: Boolean,
+        useFront: Boolean,
         onResolution: (Int, Int) -> Unit
     ) {
         provider.unbindAll()
+        zoomRatio = 1f
 
-        var selector: CameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+        var selector: CameraSelector = if (useFront) {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
         val wideId = widestCameraId
-        if (useUltrawide && hasUltrawide && wideId != null) {
+        if (!useFront && useUltrawide && hasUltrawide && wideId != null) {
             val ultraSelector = CameraSelector.Builder()
                 .addCameraFilter { infos ->
                     infos.filter { info ->
@@ -115,6 +129,43 @@ class CameraController(
 
         camera = provider.bindToLifecycle(lifecycleOwner, selector, newPreview)
         preview = newPreview
+    }
+
+    /** Digital zoom through CameraX. [scaleFactor] > 1 zooms in, < 1 zooms out. */
+    fun zoomBy(scaleFactor: Float) {
+        val cam = camera ?: return
+        val maxRatio = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 1f
+        zoomRatio = (zoomRatio * scaleFactor).coerceIn(1f, maxRatio.coerceAtLeast(1f))
+        cam.cameraControl.setZoomRatio(zoomRatio)
+    }
+
+    /** Tap-to-focus at view coordinates (pixels inside the preview view). */
+    fun focusAt(x: Float, y: Float, viewWidth: Int, viewHeight: Int) {
+        val cam = camera ?: return
+        if (viewWidth <= 0 || viewHeight <= 0) return
+        val display = currentDisplay() ?: return
+        val factory = DisplayOrientedMeteringPointFactory(
+            display,
+            cam.cameraInfo,
+            viewWidth.toFloat(),
+            viewHeight.toFloat()
+        )
+        val point = factory.createPoint(x, y)
+        val action = FocusMeteringAction.Builder(
+            point,
+            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+        ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+        runCatching { cam.cameraControl.startFocusAndMetering(action) }
+    }
+
+    private fun currentDisplay(): Display? {
+        val activity = context as? Activity ?: return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activity.display
+        } else {
+            @Suppress("DEPRECATION")
+            activity.windowManager.defaultDisplay
+        }
     }
 
     @SuppressLint("UnsafeOptInUsageError")

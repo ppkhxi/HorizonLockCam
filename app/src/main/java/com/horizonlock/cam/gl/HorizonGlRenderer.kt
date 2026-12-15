@@ -21,7 +21,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.sin
 
@@ -46,6 +45,10 @@ class HorizonGlRenderer(
     /** Portrait aspect (width / height) of the camera frame, set from CameraX resolution. */
     @Volatile
     var cameraAspect: Float = 9f / 16f
+
+    /** Manual output rotation (0/90/180/270) applied to the recorded frames only. */
+    @Volatile
+    var manualRotationDeg: Int = 0
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -73,8 +76,6 @@ class HorizonGlRenderer(
     private val texMatrix = FloatArray(16)
     private var frameAvailable = false
     private var released = false
-    private var zoom = 1f
-    private var lastFrameNs = 0L
 
     private val vertexBuffer: FloatBuffer = ByteBuffer.allocateDirect(QUAD.size * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
@@ -348,50 +349,36 @@ class HorizonGlRenderer(
         val hasEncoder = encoderEglSurface != EGL14.EGL_NO_SURFACE && encoderWidth > 0 && encoderHeight > 0
         if (!hasPreview && !hasEncoder) return
 
-        // Zoom needed so the rotated frame always covers the whole viewport.
-        val refAspect = if (hasPreview) {
-            previewWidth.toFloat() / previewHeight.toFloat()
-        } else {
-            encoderWidth.toFloat() / encoderHeight.toFloat()
-        }
-        val targetZoom = coverZoom(roll, refAspect)
-        if (lastFrameNs == 0L || timestampNs <= lastFrameNs) {
-            zoom = targetZoom
-        } else {
-            val dt = ((timestampNs - lastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.2f)
-            val k = 1f - exp(-dt * 8f)
-            zoom += (targetZoom - zoom) * k
-        }
-        lastFrameNs = timestampNs
+        val manualRad = Math.toRadians(manualRotationDeg.toDouble()).toFloat()
 
         if (hasPreview) {
-            drawTo(previewEglSurface, previewWidth, previewHeight, roll, zoom)
+            drawTo(previewEglSurface, previewWidth, previewHeight, roll)
             EGL14.eglSwapBuffers(eglDisplay, previewEglSurface)
         }
         if (hasEncoder) {
-            drawTo(encoderEglSurface, encoderWidth, encoderHeight, roll, zoom)
+            drawTo(encoderEglSurface, encoderWidth, encoderHeight, roll + manualRad)
             EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, timestampNs)
             EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface)
         }
         EGL14.eglMakeCurrent(eglDisplay, offscreenEglSurface, offscreenEglSurface, eglContext)
     }
 
-    private fun drawTo(surface: EGLSurface, width: Int, height: Int, roll: Float, smoothedZoom: Float) {
+    private fun drawTo(surface: EGLSurface, width: Int, height: Int, rotation: Float) {
         if (!EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)) return
         GLES20.glViewport(0, 0, width, height)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
         val aspect = width.toFloat() / height.toFloat()
-        val zoomToUse = max(smoothedZoom, coverZoom(roll, aspect))
         val imageAspect = cameraAspect.coerceIn(0.1f, 10f)
+        val zoomToUse = samplingZoom(rotation, aspect, imageAspect)
 
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
         GLES20.glUniform1i(uTextureLoc, 0)
         GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
-        GLES20.glUniform1f(uRotationLoc, roll)
+        GLES20.glUniform1f(uRotationLoc, rotation)
         GLES20.glUniform1f(uAspectLoc, aspect)
         GLES20.glUniform1f(uImageAspectLoc, imageAspect)
         GLES20.glUniform1f(uZoomLoc, zoomToUse)
@@ -405,11 +392,14 @@ class HorizonGlRenderer(
         GLES20.glDisableVertexAttribArray(aPositionLoc)
     }
 
-    /** Minimal zoom so that a full-screen image rotated by [angle] still covers the viewport. */
-    private fun coverZoom(angle: Float, aspect: Float): Float {
-        val c = abs(cos(angle))
-        val s = abs(sin(angle))
-        val z1 = (aspect * c + s) / aspect
+    /**
+     * One zoom value that both center-crops the camera frame to the viewport
+     * aspect and keeps the rotated image covering the viewport without stretch.
+     */
+    private fun samplingZoom(rotation: Float, aspect: Float, imageAspect: Float): Float {
+        val c = abs(cos(rotation))
+        val s = abs(sin(rotation))
+        val z1 = (aspect * c + s) / imageAspect
         val z2 = aspect * s + c
         return max(1f, max(z1, z2))
     }
@@ -457,9 +447,8 @@ class HorizonGlRenderer(
                 float s = sin(uRotation);
                 // Sample at -roll so the image turns by +roll.
                 vec2 q = vec2(p.x * c + p.y * s, -p.x * s + p.y * c);
-                // Rotation cover zoom, then center-crop the camera frame to viewport aspect.
-                float camCover = max(uAspect / uImageAspect, 1.0);
-                q /= (uZoom * camCover);
+                // uZoom already covers both the camera aspect crop and the rotation.
+                q /= uZoom;
                 vec2 uv = vec2(q.x / (2.0 * uImageAspect) + 0.5, q.y * 0.5 + 0.5);
                 gl_FragColor = texture2D(uTexture, (uTexMatrix * vec4(uv, 0.0, 1.0)).xy);
             }

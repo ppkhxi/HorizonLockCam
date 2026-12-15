@@ -53,6 +53,28 @@
         app:layout_constraintTop_toTopOf="parent" />
 
     <Button
+        android:id="@+id/btnZero"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:layout_marginEnd="8dp"
+        android:text="NOL"
+        android:textSize="12sp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/btnCalib" />
+
+    <Button
+        android:id="@+id/btnSwitch"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:layout_marginEnd="8dp"
+        android:text="DEPAN"
+        android:textSize="12sp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/btnZero" />
+
+    <Button
         android:id="@+id/btnLens"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
@@ -61,7 +83,7 @@
         android:text="1.0x"
         android:textSize="12sp"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/btnCalib" />
+        app:layout_constraintTop_toBottomOf="@id/btnSwitch" />
 
     <TextView
         android:id="@+id/tvTimer"
@@ -102,6 +124,17 @@
         android:textSize="12sp"
         app:layout_constraintBottom_toBottomOf="@id/btnRecord"
         app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="@id/btnRecord" />
+
+    <Button
+        android:id="@+id/btnRot"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="8dp"
+        android:text="OUT 0°"
+        android:textSize="12sp"
+        app:layout_constraintBottom_toBottomOf="@id/btnRecord"
+        app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintTop_toTopOf="@id/btnRecord" />
 
     <LinearLayout
