@@ -157,7 +157,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindCamera() {
         val st = cameraTexture ?: return
-        cameraController.bind(st, ultraWide) { ok ->
+        cameraController.bind(
+            st,
+            ultraWide,
+            onResolution = { w, h ->
+                glRenderer?.cameraAspect = minOf(w, h).toFloat() / maxOf(w, h).toFloat()
+            }
+        ) { ok ->
             if (!ok) {
                 Toast.makeText(this, "Gagal membuka kamera", Toast.LENGTH_LONG).show()
             }

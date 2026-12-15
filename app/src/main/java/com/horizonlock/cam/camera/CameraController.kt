@@ -38,14 +38,19 @@ class CameraController(
         private set
 
     @SuppressLint("UnsafeOptInUsageError")
-    fun bind(surfaceTexture: SurfaceTexture, useUltrawide: Boolean, onDone: (Boolean) -> Unit) {
+    fun bind(
+        surfaceTexture: SurfaceTexture,
+        useUltrawide: Boolean,
+        onResolution: (Int, Int) -> Unit = { _, _ -> },
+        onDone: (Boolean) -> Unit
+    ) {
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
                 val provider = future.get()
                 cameraProvider = provider
                 discoverBackCameras(provider)
-                bindInternal(provider, surfaceTexture, useUltrawide)
+                bindInternal(provider, surfaceTexture, useUltrawide, onResolution)
                 onDone(true)
             } catch (t: Throwable) {
                 onDone(false)
@@ -57,7 +62,8 @@ class CameraController(
     private fun bindInternal(
         provider: ProcessCameraProvider,
         surfaceTexture: SurfaceTexture,
-        useUltrawide: Boolean
+        useUltrawide: Boolean,
+        onResolution: (Int, Int) -> Unit
     ) {
         provider.unbindAll()
 
@@ -99,6 +105,7 @@ class CameraController(
         val mainExecutor = ContextCompat.getMainExecutor(context)
         newPreview.setSurfaceProvider(mainExecutor) { request ->
             val res = request.resolution
+            onResolution(res.width, res.height)
             surfaceTexture.setDefaultBufferSize(res.width, res.height)
             val surface = Surface(surfaceTexture)
             request.provideSurface(surface, mainExecutor) { _ ->

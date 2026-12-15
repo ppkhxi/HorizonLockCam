@@ -27,7 +27,7 @@ import kotlin.math.sin
 
 /**
  * Owns the EGL context, the camera SurfaceTexture and the shader that rotates
- * every camera frame by -roll so the horizon stays level. Frames are drawn to
+ * every camera frame by +roll so the horizon stays level. Frames are drawn to
  * the preview surface and, while recording, mirrored to the encoder surface
  * (dual surface, zero-copy on the GPU).
  */
@@ -42,6 +42,10 @@ class HorizonGlRenderer(
 
     @Volatile
     var lockEnabled: Boolean = true
+
+    /** Portrait aspect (width / height) of the camera frame, set from CameraX resolution. */
+    @Volatile
+    var cameraAspect: Float = 9f / 16f
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -60,11 +64,11 @@ class HorizonGlRenderer(
     private var textureId = 0
     private var program = 0
     private var aPositionLoc = 0
-    private var aTexCoordLoc = 0
     private var uTexMatrixLoc = 0
     private var uRotationLoc = 0
     private var uZoomLoc = 0
     private var uAspectLoc = 0
+    private var uImageAspectLoc = 0
     private var uTextureLoc = 0
     private val texMatrix = FloatArray(16)
     private var frameAvailable = false
@@ -225,11 +229,11 @@ class HorizonGlRenderer(
 
         program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
         aPositionLoc = GLES20.glGetAttribLocation(program, "aPosition")
-        aTexCoordLoc = GLES20.glGetAttribLocation(program, "aTexCoord")
         uTexMatrixLoc = GLES20.glGetUniformLocation(program, "uTexMatrix")
         uRotationLoc = GLES20.glGetUniformLocation(program, "uRotation")
         uZoomLoc = GLES20.glGetUniformLocation(program, "uZoom")
         uAspectLoc = GLES20.glGetUniformLocation(program, "uAspect")
+        uImageAspectLoc = GLES20.glGetUniformLocation(program, "uImageAspect")
         uTextureLoc = GLES20.glGetUniformLocation(program, "uTexture")
     }
 
@@ -380,6 +384,7 @@ class HorizonGlRenderer(
 
         val aspect = width.toFloat() / height.toFloat()
         val zoomToUse = max(smoothedZoom, coverZoom(roll, aspect))
+        val imageAspect = cameraAspect.coerceIn(0.1f, 10f)
 
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -388,22 +393,19 @@ class HorizonGlRenderer(
         GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
         GLES20.glUniform1f(uRotationLoc, roll)
         GLES20.glUniform1f(uAspectLoc, aspect)
+        GLES20.glUniform1f(uImageAspectLoc, imageAspect)
         GLES20.glUniform1f(uZoomLoc, zoomToUse)
 
         vertexBuffer.position(0)
         GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, vertexBuffer)
         GLES20.glEnableVertexAttribArray(aPositionLoc)
-        vertexBuffer.position(2)
-        GLES20.glVertexAttribPointer(aTexCoordLoc, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, vertexBuffer)
-        GLES20.glEnableVertexAttribArray(aTexCoordLoc)
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
         GLES20.glDisableVertexAttribArray(aPositionLoc)
-        GLES20.glDisableVertexAttribArray(aTexCoordLoc)
     }
 
-    /** Minimal zoom so that a full-screen quad rotated by [angle] still covers the viewport. */
+    /** Minimal zoom so that a full-screen image rotated by [angle] still covers the viewport. */
     private fun coverZoom(angle: Float, aspect: Float): Float {
         val c = abs(cos(angle))
         val s = abs(sin(angle))
@@ -414,45 +416,52 @@ class HorizonGlRenderer(
 
     companion object {
         private const val EGL_RECORDABLE_ANDROID = 0x3142
-        private const val STRIDE_BYTES = 4 * 4
+        private const val STRIDE_BYTES = 2 * 4
         private val LEVEL_LIMIT_RAD = Math.toRadians(45.0).toFloat()
 
-        // Interleaved position (x, y) and texture coordinate (s, t).
+        // Full-screen quad (x, y) in NDC.
         private val QUAD = floatArrayOf(
-            -1f, -1f, 0f, 0f,
-            1f, -1f, 1f, 0f,
-            -1f, 1f, 0f, 1f,
-            1f, 1f, 1f, 1f
+            -1f, -1f,
+            1f, -1f,
+            -1f, 1f,
+            1f, 1f
         )
 
         private const val VERTEX_SHADER = """
             attribute vec4 aPosition;
-            attribute vec4 aTexCoord;
-            uniform mat4 uTexMatrix;
-            uniform float uAspect;
-            uniform float uRotation;
-            uniform float uZoom;
-            varying vec2 vTexCoord;
+            varying vec2 vNdc;
             void main() {
-                vec2 p = aPosition.xy;
-                p.x *= uAspect;
-                float c = cos(uRotation);
-                float s = sin(uRotation);
-                p = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
-                p *= uZoom;
-                p.x /= uAspect;
-                gl_Position = vec4(p, 0.0, 1.0);
-                vTexCoord = (uTexMatrix * aTexCoord).xy;
+                vNdc = aPosition.xy;
+                gl_Position = aPosition;
             }
         """
 
         private const val FRAGMENT_SHADER = """
             #extension GL_OES_EGL_image_external : require
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            precision highp float;
+            #else
             precision mediump float;
-            varying vec2 vTexCoord;
+            #endif
+            varying vec2 vNdc;
             uniform samplerExternalOES uTexture;
+            uniform mat4 uTexMatrix;
+            uniform float uAspect;
+            uniform float uImageAspect;
+            uniform float uRotation;
+            uniform float uZoom;
             void main() {
-                gl_FragColor = texture2D(uTexture, vTexCoord);
+                // Physical viewport coordinates: height = 2, width = 2 * uAspect.
+                vec2 p = vec2(vNdc.x * uAspect, vNdc.y);
+                float c = cos(uRotation);
+                float s = sin(uRotation);
+                // Sample at -roll so the image turns by +roll.
+                vec2 q = vec2(p.x * c + p.y * s, -p.x * s + p.y * c);
+                // Rotation cover zoom, then center-crop the camera frame to viewport aspect.
+                float camCover = max(uAspect / uImageAspect, 1.0);
+                q /= (uZoom * camCover);
+                vec2 uv = vec2(q.x / (2.0 * uImageAspect) + 0.5, q.y * 0.5 + 0.5);
+                gl_FragColor = texture2D(uTexture, (uTexMatrix * vec4(uv, 0.0, 1.0)).xy);
             }
         """
     }
