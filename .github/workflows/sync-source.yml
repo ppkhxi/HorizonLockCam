@@ -1,0 +1,46 @@
+name: Sync Source Files
+
+on:
+  push:
+    paths:
+      - 'release/update.properties'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read source URL
+        id: src
+        run: |
+          set -e
+          URL=$(grep -E '^source_url=' release/update.properties | head -n 1 | cut -d= -f2-)
+          test -n "$URL"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Download and unpack source
+        env:
+          SRC_URL: ${{ steps.src.outputs.url }}
+        run: |
+          set -e
+          curl -fsSL --retry 3 -A "Mozilla/5.0" -o "$RUNNER_TEMP/src.zip" "$SRC_URL"
+          unzip -o "$RUNNER_TEMP/src.zip" -d .
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app
+          if git diff --cached --quiet; then
+            echo "No changes"
+          else
+            git commit -m "Sync source files for v1.5"
+            git push origin HEAD:main
+          fi
