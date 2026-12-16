@@ -2,6 +2,7 @@ package com.horizonlock.cam.video
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -20,16 +21,26 @@ import java.util.Locale
  */
 class VideoRecorder(private val context: Context) {
 
+    sealed class StopResult {
+        /** [uri] is the MediaStore entry on Android 10+, null on older versions. */
+        data class Saved(val location: String, val uri: Uri?) : StopResult()
+        data class Failed(val reason: String) : StopResult()
+    }
+
     private var recorder: MediaRecorder? = null
     private var pfd: ParcelFileDescriptor? = null
     private var pendingUri: Uri? = null
-    private var savedName: String? = null
+    private var savedLocation: String? = null
+    private var savedFilePath: String? = null
 
     var isRecording: Boolean = false
         private set
 
     fun prepare(width: Int, height: Int, fps: Int = 30, bitrate: Int = 20_000_000): Surface {
         teardownRecorder()
+        pendingUri = null
+        savedLocation = null
+        savedFilePath = null
         val name = "HLC_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"
         val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaRecorder(context)
@@ -59,29 +70,33 @@ class VideoRecorder(private val context: Context) {
                         MediaStore.Video.Media.RELATIVE_PATH,
                         Environment.DIRECTORY_MOVIES + "/HorizonLockCam"
                     )
+                    put(MediaStore.Video.Media.DATE_TAKEN, System.currentTimeMillis())
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
                 val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 val uri = resolver.insert(collection, values)
                     ?: throw IllegalStateException("Gagal membuat file video")
                 pendingUri = uri
-                val descriptor = resolver.openFileDescriptor(uri, "w")
+                val descriptor = resolver.openFileDescriptor(uri, "rw")
                     ?: throw IllegalStateException("Gagal membuka file video")
                 pfd = descriptor
                 r.setOutputFile(descriptor.fileDescriptor)
                 r.prepare()
+                savedLocation = "Movies/HorizonLockCam/$name"
             } else {
                 val dir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
                     "HorizonLockCam"
                 )
-                if (!dir.exists()) dir.mkdirs()
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw IllegalStateException("Gagal membuat folder video")
+                }
                 val file = File(dir, name)
                 r.setOutputFile(file.absolutePath)
                 r.prepare()
-                savedName = file.absolutePath
+                savedFilePath = file.absolutePath
+                savedLocation = file.absolutePath
             }
-            savedName = "Movies/HorizonLockCam/$name"
             recorder = r
             return r.surface
         } catch (t: Throwable) {
@@ -97,18 +112,59 @@ class VideoRecorder(private val context: Context) {
         isRecording = true
     }
 
-    /** Stops recording and returns a description of the saved location (or null). */
-    fun stop(): String? {
+    /** Cancels a prepared or failed recording and deletes the empty MediaStore entry. */
+    fun abort() {
+        isRecording = false
+        teardownRecorder()
+        cleanupPending(keep = false)
+    }
+
+    /** Stops recording and reports whether a non-empty video was saved. */
+    fun stop(): StopResult {
         val r = recorder
-        try {
-            if (r != null && isRecording) {
-                runCatching { r.stop() }
+        var error: String? = null
+        if (r == null) {
+            error = "Perekam belum siap"
+        } else if (!isRecording) {
+            error = "Perekam belum berjalan"
+        } else {
+            try {
+                r.stop()
+            } catch (t: Throwable) {
+                error = t.message ?: t.javaClass.simpleName
             }
-        } finally {
-            isRecording = false
-            teardownRecorder()
         }
-        return cleanupPending(keep = true)
+        isRecording = false
+        teardownRecorder()
+        if (error != null) {
+            cleanupPending(keep = false)
+            return StopResult.Failed(error)
+        }
+
+        val uri = pendingUri
+        val filePath = savedFilePath
+        val size = when {
+            uri != null -> runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+            }.getOrNull() ?: -1L
+            filePath != null -> File(filePath).length()
+            else -> -1L
+        }
+        if (size == 0L) {
+            cleanupPending(keep = false)
+            return StopResult.Failed("File video kosong")
+        }
+
+        val location = savedLocation ?: "Movies/HorizonLockCam"
+        cleanupPending(keep = true)
+        if (filePath != null) {
+            runCatching {
+                MediaScannerConnection.scanFile(
+                    context, arrayOf(filePath), arrayOf("video/mp4"), null
+                )
+            }
+        }
+        return StopResult.Saved(location, uri)
     }
 
     private fun teardownRecorder() {
@@ -122,7 +178,7 @@ class VideoRecorder(private val context: Context) {
         pfd = null
     }
 
-    private fun cleanupPending(keep: Boolean): String? {
+    private fun cleanupPending(keep: Boolean) {
         val uri = pendingUri
         pendingUri = null
         if (uri != null) {
@@ -135,7 +191,9 @@ class VideoRecorder(private val context: Context) {
                 runCatching { context.contentResolver.delete(uri, null, null) }
             }
         }
-        if (!keep) savedName = null
-        return savedName
+        if (!keep) {
+            savedLocation = null
+            savedFilePath = null
+        }
     }
 }
