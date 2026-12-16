@@ -1,0 +1,31 @@
+name: Sync Source Files
+
+on:
+  push:
+    paths:
+      - 'release/update.properties'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Sync source
+        run: |
+          set -e
+          URL=$(grep -E '^source_url=' release/update.properties | head -n 1 | cut -d= -f2-)
+          if [ -z "$URL" ]; then echo "no source_url"; exit 0; fi
+          curl -fsSL --retry 3 --retry-delay 5 -A "Mozilla/5.0" -o /tmp/src.zip "$URL"
+          rm -rf /tmp/src && mkdir -p /tmp/src && unzip -q /tmp/src.zip -d /tmp/src
+          cp -r /tmp/src/. .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -m "Sinkronkan sumber v1.4"
+          git push origin HEAD:main
