@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private var manualRotationDeg = 0
     private var updateBusy = false
     private var pendingInstallFile: File? = null
+    private var lastVideoUri: Uri? = null
 
     private val hudRunnable = object : Runnable {
         override fun run() {
@@ -391,31 +392,15 @@ class MainActivity : AppCompatActivity() {
     private fun openLastVideo() {
         if (recording) return
         try {
-            val isQ = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-            val collection = if (isQ) {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            }
-            val column = if (isQ) MediaStore.Video.Media.RELATIVE_PATH else MediaStore.Video.Media.DATA
-            val filter = if (isQ) "Movies/HorizonLockCam%" else "%/Movies/HorizonLockCam/%"
-            var uri: Uri? = null
-            contentResolver.query(
-                collection,
-                arrayOf(MediaStore.Video.Media._ID),
-                "$column LIKE ?",
-                arrayOf(filter),
-                "${MediaStore.Video.Media.DATE_ADDED} DESC"
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    uri = ContentUris.withAppendedId(collection, cursor.getLong(0))
-                }
-            }
-            val target = uri
+            val candidates = mutableListOf<Uri>()
+            lastVideoUri?.let { candidates.add(it) }
+            findLatestVideo()?.let { candidates.add(it) }
+            val target = candidates.firstOrNull { uriExists(it) }
             if (target == null) {
                 Toast.makeText(this, "Belum ada video", Toast.LENGTH_SHORT).show()
                 return
             }
+            lastVideoUri = target
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(target, "video/mp4")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -424,6 +409,46 @@ class MainActivity : AppCompatActivity() {
         } catch (t: Throwable) {
             Toast.makeText(this, "Gagal membuka video: ${t.message}", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun uriExists(uri: Uri): Boolean = runCatching {
+        contentResolver.query(uri, arrayOf(MediaStore.Video.Media._ID), null, null, null)
+            ?.use { it.moveToFirst() } == true
+    }.getOrDefault(false)
+
+    private fun findLatestVideo(): Uri? {
+        val isQ = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val collection = if (isQ) {
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        val filters = if (isQ) {
+            listOf(
+                MediaStore.Video.Media.RELATIVE_PATH to "Movies/HorizonLockCam%",
+                MediaStore.Video.Media.DISPLAY_NAME to "HLC_%"
+            )
+        } else {
+            listOf(MediaStore.Video.Media.DATA to "%/Movies/HorizonLockCam/%")
+        }
+        for ((column, pattern) in filters) {
+            var uri: Uri? = null
+            runCatching {
+                contentResolver.query(
+                    collection,
+                    arrayOf(MediaStore.Video.Media._ID),
+                    "$column LIKE ?",
+                    arrayOf(pattern),
+                    "${MediaStore.Video.Media.DATE_ADDED} DESC"
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        uri = ContentUris.withAppendedId(collection, cursor.getLong(0))
+                    }
+                }
+            }
+            if (uri != null) return uri
+        }
+        return null
     }
 
     private fun loadSettings() {
@@ -436,6 +461,7 @@ class MainActivity : AppCompatActivity() {
         horizonSensor.latencyOffsetNs = prefs.getInt(KEY_LATENCY, 35).coerceIn(0, 80) * 1_000_000L
         horizonSensor.setZeroOffsetRad(prefs.getFloat(KEY_ZERO, 0f))
         cameraController.setZoom(prefs.getFloat(KEY_ZOOM, 1f).coerceAtLeast(1f))
+        lastVideoUri = prefs.getString(KEY_LAST_URI, null)?.let { runCatching { Uri.parse(it) }.getOrNull() }
     }
 
     private fun saveSettings() {
@@ -449,6 +475,7 @@ class MainActivity : AppCompatActivity() {
             .putFloat(KEY_ZERO, horizonSensor.getZeroOffsetRad())
             .putInt(KEY_LATENCY, (horizonSensor.latencyOffsetNs / 1_000_000L).toInt())
             .putInt(KEY_RESP, Math.round(horizonSensor.alpha * 100f).coerceIn(5, 100))
+            .putString(KEY_LAST_URI, lastVideoUri?.toString())
             .apply()
     }
 
@@ -563,7 +590,7 @@ class MainActivity : AppCompatActivity() {
         } catch (t: Throwable) {
             recording = false
             glRenderer?.setRecordingSurface(null, 0, 0)
-            runCatching { videoRecorder.stop() }
+            runCatching { videoRecorder.abort() }
             Toast.makeText(this, "Gagal mulai merekam: ${t.message}", Toast.LENGTH_LONG).show()
         }
     }
@@ -572,7 +599,7 @@ class MainActivity : AppCompatActivity() {
         if (!recording) return
         recording = false
         glRenderer?.setRecordingSurface(null, 0, 0)
-        val saved = videoRecorder.stop()
+        val result = videoRecorder.stop()
         binding.recordInner.setBackgroundResource(R.drawable.bg_record_inner_idle)
         binding.btnRecord.contentDescription = "Mulai merekam"
         binding.tvTimer.visibility = View.GONE
@@ -580,7 +607,13 @@ class MainActivity : AppCompatActivity() {
         updateZoomUi()
         binding.btnSwitch.isEnabled = true
         binding.btnSwitch.alpha = 1f
-        val message = if (saved != null) "Video tersimpan: $saved" else "Rekaman terlalu singkat"
+        val message = when (result) {
+            is VideoRecorder.StopResult.Saved -> {
+                result.uri?.let { lastVideoUri = it }
+                "Video tersimpan: ${result.location}"
+            }
+            is VideoRecorder.StopResult.Failed -> "Gagal menyimpan video: ${result.reason}"
+        }
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
@@ -596,5 +629,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_ZERO = "zero_offset_rad"
         private const val KEY_LATENCY = "latency_ms"
         private const val KEY_RESP = "responsiveness"
+        private const val KEY_LAST_URI = "last_video_uri"
     }
 }

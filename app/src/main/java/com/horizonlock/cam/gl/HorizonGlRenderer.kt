@@ -63,6 +63,11 @@ class HorizonGlRenderer(
     private var encoderWidth = 0
     private var encoderHeight = 0
 
+    // Maps camera timestamps (elapsedRealtime base) into the System.nanoTime()
+    // base that MediaRecorder uses for the audio track, so A/V stay in sync.
+    private var ptsOffsetNs = Long.MIN_VALUE
+    private var lastPtsNs = 0L
+
     private var surfaceTexture: SurfaceTexture? = null
     private var textureId = 0
     private var program = 0
@@ -143,6 +148,8 @@ class HorizonGlRenderer(
                     encoderWidth = width
                     encoderHeight = height
                 }
+                ptsOffsetNs = Long.MIN_VALUE
+                lastPtsNs = 0L
             } catch (_: Throwable) {
                 encoderEglSurface = EGL14.EGL_NO_SURFACE
             } finally {
@@ -357,7 +364,12 @@ class HorizonGlRenderer(
         }
         if (hasEncoder) {
             drawTo(encoderEglSurface, encoderWidth, encoderHeight, roll + manualRad)
-            EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, timestampNs)
+            val nowNs = System.nanoTime()
+            if (ptsOffsetNs == Long.MIN_VALUE) ptsOffsetNs = nowNs - timestampNs
+            var ptsNs = timestampNs + ptsOffsetNs
+            if (ptsNs <= lastPtsNs) ptsNs = lastPtsNs + 1_000_000L
+            lastPtsNs = ptsNs
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, ptsNs)
             EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface)
         }
         EGL14.eglMakeCurrent(eglDisplay, offscreenEglSurface, offscreenEglSurface, eglContext)
