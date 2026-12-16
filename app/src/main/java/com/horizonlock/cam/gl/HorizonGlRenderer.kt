@@ -63,9 +63,10 @@ class HorizonGlRenderer(
     private var encoderWidth = 0
     private var encoderHeight = 0
 
-    // Maps camera timestamps (elapsedRealtime base) into the System.nanoTime()
-    // base that MediaRecorder uses for the audio track, so A/V stay in sync.
-    private var ptsOffsetNs = Long.MIN_VALUE
+    // Encoder frame PTS in the System.nanoTime() base. MediaRecorder uses the
+    // same monotonic clock for its audio track, so A/V stay in sync. Camera
+    // timestamps are not used for the video timeline because their base and
+    // steps can differ from the recorder clock (frozen or stretched video).
     private var lastPtsNs = 0L
 
     private var surfaceTexture: SurfaceTexture? = null
@@ -148,7 +149,6 @@ class HorizonGlRenderer(
                     encoderWidth = width
                     encoderHeight = height
                 }
-                ptsOffsetNs = Long.MIN_VALUE
                 lastPtsNs = 0L
             } catch (_: Throwable) {
                 encoderEglSurface = EGL14.EGL_NO_SURFACE
@@ -364,9 +364,7 @@ class HorizonGlRenderer(
         }
         if (hasEncoder) {
             drawTo(encoderEglSurface, encoderWidth, encoderHeight, roll + manualRad)
-            val nowNs = System.nanoTime()
-            if (ptsOffsetNs == Long.MIN_VALUE) ptsOffsetNs = nowNs - timestampNs
-            var ptsNs = timestampNs + ptsOffsetNs
+            var ptsNs = System.nanoTime()
             if (ptsNs <= lastPtsNs) ptsNs = lastPtsNs + 1_000_000L
             lastPtsNs = ptsNs
             EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, ptsNs)

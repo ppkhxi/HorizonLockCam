@@ -48,7 +48,9 @@ class VideoRecorder(private val context: Context) {
             @Suppress("DEPRECATION")
             MediaRecorder()
         }
-        r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+        // MIC is the reliable source for MediaRecorder with a Surface input;
+        // CAMCORDER can make the video track freeze on some devices.
+        r.setAudioSource(MediaRecorder.AudioSource.MIC)
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
         r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         r.setVideoEncoder(MediaRecorder.VideoEncoder.H264)

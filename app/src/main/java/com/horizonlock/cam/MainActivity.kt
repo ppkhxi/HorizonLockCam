@@ -576,8 +576,8 @@ class MainActivity : AppCompatActivity() {
             val outWidth = if (landscape) REC_HEIGHT else REC_WIDTH
             val outHeight = if (landscape) REC_WIDTH else REC_HEIGHT
             val surface = videoRecorder.prepare(outWidth, outHeight)
-            renderer.setRecordingSurface(surface, outWidth, outHeight)
             videoRecorder.start()
+            renderer.setRecordingSurface(surface, outWidth, outHeight)
             recording = true
             recordStartMs = SystemClock.elapsedRealtime()
             binding.recordInner.setBackgroundResource(R.drawable.bg_record_inner_recording)
